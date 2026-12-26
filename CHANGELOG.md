@@ -8,6 +8,16 @@ commit messages on `master`. To get an entry here, write a Conventional
 Commit (`feat:`, `fix:`, `perf:`, `docs:`, `revert:`); see
 [CONTRIBUTING.md](CONTRIBUTING.md#releases-and-the-changelog).
 
+## 1.0.0 (2026-12-26)
+
+
+### Features
+
+* add release update fixture ([86caf88](https://github.com/UtkarshAnandd/musicblocks/commit/86caf8886eb7fd3d291e88831bb3a9c6b58ecadd))
+* exercise release sign-off on isolated fork ([0900780](https://github.com/UtkarshAnandd/musicblocks/commit/09007808080dfae33a29bb308a8aa041c11ab71c))
+* exercise release update with commit-based notes ([b8f7dc3](https://github.com/UtkarshAnandd/musicblocks/commit/b8f7dc3b1a7fbaa9cd78f86ae58affdbd7085e07))
+* verify automated release update sign-off ([1451c06](https://github.com/UtkarshAnandd/musicblocks/commit/1451c06e92217f2abc6d422f28a5c5e1c6901791))
+
 ## 3.8.0 (2026-09-15)
 
 ## What's Changed
