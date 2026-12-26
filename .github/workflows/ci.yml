@@ -1,215 +1,16 @@
-name: CI
-
-# Unified CI pipeline.
-# Consolidates: Smoke Test (build), ESLint & Prettier (lint),
-# Jest Tests, Cypress E2E, and Security Scans into a single workflow,
-# plus commit-message linting (commitlint).
-#
-# Trigger note: uses `pull_request` (NOT pull_request_target) so untrusted
-# fork code is never executed with repository secrets or a write-scoped token.
-# See the Codecov note in ci.yml's `test` job re: fork PRs.
-
+name: Cypress benchmark
 on:
     push:
-        branches: [master]
-    pull_request:
-        branches: [master]
-    # Runs when a PR enters the merge queue, against master plus the PRs
-    # queued ahead of it. Required checks must report on this event too.
-    merge_group:
-
-# A newer push to a PR cancels that PR's older run. Pushes to master and
-# merge-queue runs are never cancelled: each master commit keeps its own
-# finished result, so a red master points at the commit that caused it.
-concurrency:
-    group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'pull_request' && 'pr' || github.sha }}
-    cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
-# Least privilege by default; individual jobs do not need more.
+        branches: [ci/benchmark-cypress-dec26]
 permissions:
     contents: read
-
 jobs:
-    # ----------------------------------------------------------------------
-    # Commit message linting (conventional commits)
-    # ----------------------------------------------------------------------
-    commitlint:
-        name: Lint commit messages
-        runs-on: ubuntu-26.04
-        timeout-minutes: 30
-        # Renovate commit messages follow Conventional Commits automatically.
-        # Skip linting to avoid false failures on bot-generated commits.
-        if: "github.event_name == 'pull_request' && github.actor != 'renovate[bot]'"
-        steps:
-            - name: Checkout code
-              uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-              with:
-                  fetch-depth: 0
-                  # commitlint lints the PR's own commits, so it checks out the
-                  # PR head. Every other job tests the merge result instead.
-                  ref: ${{ github.event.pull_request.head.sha || github.sha }}
-
-            - name: Set up Node.js
-              uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
-              with:
-                  node-version: "22"
-                  cache: "npm"
-
-            - name: Install dependencies
-              run: npm ci
-
-            - name: Lint PR commits
-              if: github.event_name == 'pull_request'
-              run: >-
-                  npx commitlint
-                  --from ${{ github.event.pull_request.base.sha }}
-                  --to ${{ github.event.pull_request.head.sha }}
-                  --verbose
-
-            # NOTE: on a squash merge the commit that lands on master is the PR
-            # TITLE, not any of the commits linted above. That is checked by
-            # pr-title-check.yml, which needs the `edited` trigger this
-            # workflow deliberately does not have.
-
-    # ----------------------------------------------------------------------
-    # ESLint + Prettier on changed JS files only
-    # ----------------------------------------------------------------------
-    lint:
-        name: Lint & format-check changed JS files
-        runs-on: ubuntu-26.04
-        timeout-minutes: 30
-        steps:
-            - name: Checkout code
-              uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-              # No `ref:` override: pull_request runs test the PR merged into
-              # master (refs/pull/N/merge), not the PR branch on its own.
-              with:
-                  fetch-depth: 0
-
-            - name: Set up Node.js
-              uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
-              with:
-                  node-version: "22.x"
-                  cache: "npm"
-
-            - name: Install dependencies
-              run: |
-                  if [[ "$GITHUB_ACTOR" == "renovate[bot]" ]]; then
-                    npm install --legacy-peer-deps
-                  else
-                    npm ci
-                  fi
-              shell: bash
-
-            - name: Get changed JavaScript files
-              id: get_files
-              run: |
-                  if [ "${{ github.event_name }}" = "pull_request" ]; then
-                    # Compare the checked-out merge commit with its first parent
-                    # (current master), so the file list matches the merged tree.
-                    HEAD="${{ github.sha }}"
-                    BASE="$(git rev-parse "$HEAD^1")"
-                  elif [ "${{ github.event_name }}" = "merge_group" ]; then
-                    BASE="${{ github.event.merge_group.base_sha }}"
-                    HEAD="${{ github.sha }}"
-                  else
-                    BASE="${{ github.event.before }}"
-                    HEAD="${{ github.sha }}"
-                  fi
-
-                  # Guard against the all-zero SHA on first push of a new branch.
-                  if ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
-                    BASE="$(git rev-parse "$HEAD^" 2>/dev/null || echo "$HEAD")"
-                  fi
-
-                  git diff --diff-filter=ACMRT --name-only "$BASE" "$HEAD" \
-                    -- '*.js' '*.mjs' ':!node_modules/**' > changed-js-files.txt || true
-
-                  if [ -s changed-js-files.txt ]; then
-                    echo "has_files=true" >> "$GITHUB_OUTPUT"
-                  else
-                    echo "has_files=false" >> "$GITHUB_OUTPUT"
-                  fi
-
-            - name: Run ESLint on changed files
-              if: steps.get_files.outputs.has_files == 'true'
-              run: |
-                  echo "Linting the following files:"
-                  cat changed-js-files.txt
-                  xargs -r npx eslint < changed-js-files.txt
-
-            - name: Run Prettier check on changed files
-              if: steps.get_files.outputs.has_files == 'true'
-              run: |
-                  echo "Checking formatting for the following files:"
-                  cat changed-js-files.txt
-                  xargs -r npx prettier --check < changed-js-files.txt
-
-            - name: Check console usage does not increase
-              run: node scripts/check-console-usage.js
-
-    # ----------------------------------------------------------------------
-    # Build / smoke test across Node versions
-    # ----------------------------------------------------------------------
-    build:
-        name: Build (Node ${{ matrix.node-version }})
-        runs-on: ubuntu-26.04
-        timeout-minutes: 30
+    e2e:
+        name: Cypress E2E (${{ matrix.shard }}/2)
         strategy:
             fail-fast: false
             matrix:
-                node-version: [20.x, 22.x]
-        steps:
-            - name: Checkout code
-              uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-              # No `ref:` override: pull_request runs test the PR merged into
-              # master (refs/pull/N/merge), not the PR branch on its own.
-              with:
-                  fetch-depth: 0
-
-            - name: Use Node.js ${{ matrix.node-version }}
-              uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
-              with:
-                  node-version: ${{ matrix.node-version }}
-                  cache: "npm"
-
-            - name: Install dependencies
-              # For Renovate branches the lockfile may be out of sync with
-              # package.json because Renovate's Docker container cannot always
-              # regenerate it correctly for this project's dependency tree.
-              # Use 'npm install' so the actual proposed version gets installed
-              # and the tests can verify it doesn't break anything.
-              # Human branches use strict 'npm ci' for lockfile integrity.
-              run: |
-                  if [[ "$GITHUB_ACTOR" == "renovate[bot]" ]]; then
-                    npm install --legacy-peer-deps
-                  else
-                    npm ci
-                  fi
-              shell: bash
-
-            - name: Build project
-              run: |
-                  rm -f dist/vendor.min.js
-                  npm run build
-
-            - name: Verify build outputs
-              run: |
-                  for file in \
-                    dist/vendor.min.js \
-                    dist/css/style.css \
-                    dist/css/keyboard.css \
-                    dist/css/windows.css
-                  do
-                    test -s "$file" || { echo "::error::Missing or empty build artifact: $file"; exit 1; }
-                  done
-                  node --check dist/vendor.min.js
-
-    # ----------------------------------------------------------------------
-    # Jest unit tests + coverage + Codecov upload
-    # ----------------------------------------------------------------------
-    test:
-        name: Jest tests & coverage
+                shard: [1, 2]
         runs-on: ubuntu-26.04
         timeout-minutes: 30
         steps:
@@ -225,96 +26,42 @@ jobs:
                   cache: "npm"
 
             - name: Install dependencies
+              # cypress-io/github-action's install-command does not support
+              # bash shell constructs (if/then/fi) — it expects a single
+              # executable. So we install here and tell Cypress to skip install.
               run: |
-                  if [[ "$GITHUB_ACTOR" == "renovate[bot]" ]]; then
+                  if [[ "$GITHUB_HEAD_REF" == renovate/* ]]; then
                     npm install --legacy-peer-deps
                   else
                     npm ci
                   fi
               shell: bash
 
-            # There is no fixed coverage minimum here. coverage-delta.yml fails the
-            # pull request if coverage drops by more than 0.1 percentage points.
-            - name: Run Jest with coverage
-              run: npm test -- --coverage --ci --json --outputFile="${{ runner.temp }}/jest-results.json"
+            - name: Select Cypress specs
+              id: specs
+              run: node .github/scripts/cypress-shard.js ${{ matrix.shard }} ${{ strategy.job-total }} >> "$GITHUB_OUTPUT"
 
-            # Upload to Codecov for the PR-vs-base coverage diff + status check.
-            # NOTE: secrets (CODECOV_TOKEN) are NOT available to pull_request runs
-            # originating from forks. The Jest step above still runs
-            # on every PR; only the upload is skipped on forks. fail_ci_if_error
-            # is false so a flaky/absent upload never blocks the PR.
-            - name: Upload coverage to Codecov
-              uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac # v5.5.5
+            - name: Run Cypress E2E tests
+              uses: cypress-io/github-action@0ed14f5d30c4ad6e5e8ffb6f57dbb69150137a3f # v7.4.10
               with:
-                  token: ${{ secrets.CODECOV_TOKEN }}
-                  files: ./coverage/lcov.info
-                  fail_ci_if_error: false
-                  verbose: true
+                  install: false
+                  start: npm start
+                  wait-on: "http://127.0.0.1:3000"
+                  wait-on-timeout: 120
+                  spec: ${{ steps.specs.outputs.files }}
+                  browser: electron
+                  config: video=false
 
-            # Manifest generation/upload is best-effort observability and must never
-            # fail a passing Jest run or block coverage reporting.
-            - name: Build compact Jest failure manifest
-              if: always()
-              continue-on-error: true
-              run: |
-                  if [ -s "${{ runner.temp }}/jest-results.json" ]; then
-                      node .github/scripts/pr-ci-comparison.js --build-manifest \
-                          "${{ runner.temp }}/jest-results.json" \
-                          "${{ runner.temp }}/jest-failure-manifest.json"
-                  fi
-              shell: bash
-
-            - name: Upload Jest failure manifest
-              if: always()
-              continue-on-error: true
+            - name: Upload Cypress screenshots on failure
+              if: failure()
               uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
               with:
-                  name: jest-failure-manifest
-                  path: ${{ runner.temp }}/jest-failure-manifest.json
-                  retention-days: 14
+                  name: cypress-screenshots-${{ matrix.shard }}
+                  path: cypress/screenshots
                   if-no-files-found: ignore
 
-    # ----------------------------------------------------------------------
-    # Stryker mutation testing (mathutils.js)
-    # ----------------------------------------------------------------------
-    mutation:
-        name: Mutation testing (mathutils.js)
-        runs-on: ubuntu-26.04
-        # About 20 minutes and not a required check, so it is skipped in the
-        # merge queue; it still runs on every PR and on every master push.
-        if: github.event_name != 'merge_group'
-        # mathutils.js has 245 mutants. CI runners have 2 CPUs so concurrency=1.
-        # 245 mutants × ~5 s/mutant (single worker) ≈ 20 min. 45 min gives headroom.
-        timeout-minutes: 45
-        steps:
-            - name: Checkout code
-              uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-              # No `ref:` override: pull_request runs test the PR merged into
-              # master (refs/pull/N/merge), not the PR branch on its own.
-
-            - name: Setup Node.js
-              uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
-              with:
-                  node-version: "22"
-                  cache: "npm"
-
-            - name: Install dependencies
-              run: |
-                  if [[ "$GITHUB_ACTOR" == "renovate[bot]" ]]; then
-                    npm install --legacy-peer-deps
-                  else
-                    npm ci
-                  fi
-              shell: bash
-
-            - name: Run Stryker on mathutils.js
-              run: npx stryker run --mutate "js/utils/mathutils.js"
-
-    # ----------------------------------------------------------------------
-    # Cypress end-to-end tests
-    # ----------------------------------------------------------------------
-    e2e:
-        name: Cypress E2E
+    serial:
+        name: Serial Cypress
         runs-on: ubuntu-26.04
         timeout-minutes: 30
         steps:
@@ -359,73 +106,3 @@ jobs:
                   path: cypress/screenshots
                   if-no-files-found: ignore
 
-    # ----------------------------------------------------------------------
-    # Dependency security audit
-    # (Branch trigger fixed to `master` here — the standalone file's `main`
-    #  trigger no longer applies once this job replaces it.)
-    # ----------------------------------------------------------------------
-    security:
-        name: Security audit
-        runs-on: ubuntu-26.04
-        timeout-minutes: 30
-        steps:
-            - name: Checkout code
-              uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-              # No `ref:` override: pull_request runs test the PR merged into
-              # master (refs/pull/N/merge), not the PR branch on its own.
-
-            - name: Setup Node.js
-              uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
-              with:
-                  node-version: "22"
-
-            - name: Resolve dependencies before audit
-              # Renovate may update the dependency tree beyond the lockfile.
-              # Other runs install the exact dependency tree from the lockfile.
-              run: |
-                  if [[ "$GITHUB_ACTOR" == "renovate[bot]" ]]; then
-                    npm install --legacy-peer-deps --ignore-scripts
-                  else
-                    npm ci --ignore-scripts
-                  fi
-              shell: bash
-
-            - name: Run npm audit
-              run: npm audit --omit=dev --audit-level=high
-
-    # ----------------------------------------------------------------------
-    # Single required check for branch protection and the merge queue
-    # ----------------------------------------------------------------------
-    # Branch protection can require this stable check name. Update `needs`
-    # here when the set of jobs that should block a merge changes.
-    #
-    # `if: always()` makes it run and report even when a job it needs
-    # failed or was cancelled; without it the job would be skipped, and
-    # GitHub counts a skipped required check as passing.
-    #
-    # Mutation testing and the dependency audit report separately.
-    ci-passed:
-        name: CI passed
-        runs-on: ubuntu-26.04
-        timeout-minutes: 5
-        if: always()
-        needs: [commitlint, lint, build, test, e2e]
-        steps:
-            - name: Check required job results
-              env:
-                  NEEDS: ${{ toJSON(needs) }}
-              run: |
-                  jq -er 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
-                  # Commitlint runs conditionally. The other jobs must run and pass.
-                  failed=$(jq -r '
-                    to_entries
-                    | map(select(.value.result != "success"))
-                    | map(select(.key != "commitlint" or .value.result != "skipped"))
-                    | map("\(.key) (\(.value.result))")
-                    | join(", ")
-                  ' <<< "$NEEDS")
-                  if [ -n "$failed" ]; then
-                    echo "::error title=CI did not pass::These jobs did not pass: $failed"
-                    exit 1
-                  fi
-                  echo "All required CI jobs passed."
